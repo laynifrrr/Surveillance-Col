@@ -14,6 +14,9 @@ URL = "https://www.tcs.ch/fr/tools/inforoute-situation-trafic/cols-en-suisse.php
 # Nom exact sur le site TCS (sert à la recherche) : nom affiché dans l'e-mail.
 COLS = {"La Forclaz": "Col de la Forclaz", "Col des Montets": "Col des Montets"}
 STATE_FILE = "etat.json"
+WORKFLOW = ".github/workflows/surveillance.yml"
+# Liens en bas de l'e-mail : (texte affiché, adresse). Ajoute ou modifie librement.
+LIENS = [("Voir la page des cols", URL), ("Inforoute 74", "https://www.inforoute74.fr/")]
 # Objet des e-mails : modifie librement les phrases, mais garde {col} (remplacé par le nom du col).
 MESSAGES = {"Fermé": "⛔ {col} vient de fermer", "Ouvert": "✅ {col} vient de rouvrir"}
 ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
@@ -48,19 +51,26 @@ def bilan(ancien, etats):
         nouveau[col] = e
         if change:
             changes.append(MESSAGES[e].format(col=COLS[col]))
-        items.append((COLS[col], e, f"était {avant.lower()}" if change else "inchangé"))
+        verbe = "fermer" if e == "Fermé" else "rouvrir"
+        items.append((COLS[col], e, f"vient de {verbe} (était {avant.lower()})" if change else ""))
     return nouveau, changes, items
 
 
-def mail_html(items, maintenant):
+def frequence(yml):
+    # Lit le "15" de cron: "*/15 * * * *" dans surveillance.yml ; introuvable = None.
+    m = re.search(r"cron:\s*[\"']?\*/(\d+)", yml)
+    return m.group(1) if m else None
+
+
+def mail_html(items, pied):
     blocs = "".join(
         f'<p style="font-size:26px;font-weight:bold;margin:0">{nom}</p>'
         f'<p style="font-size:40px;font-weight:bold;color:{COULEURS[e]};margin:4px 0">{ICONES[e]} {e.upper()}</p>'
         f'<p style="font-size:18px;color:#555555;margin:0 0 24px">{detail}</p>'
         for nom, e, detail in items)
     return (f'<div style="font-family:Arial,sans-serif">{blocs}'
-            f'<p style="font-size:14px;color:#777777">Dernière actualisation : {maintenant}<br>'
-            f'<a href="{URL}">Voir la page des cols</a></p></div>')
+            f'<p style="font-size:14px;color:#777777">{"<br>".join(pied)}<br>'
+            + "<br>".join(f'<a href="{url}">{nom}</a>' for nom, url in LIENS) + '</p></div>')
 
 
 def envoyer_mail(sujet, texte, page):
@@ -80,9 +90,13 @@ def main():
     nouveau, changes, items = bilan(ancien, {col: etat(text, col) for col in COLS})
     print(nouveau)
     if changes:  # e-mail seulement si un col a changé d'état
-        texte = "\n".join(f"{nom} : {e.upper()} ({d})" for nom, e, d in items)
-        texte += f"\n\nDernière actualisation : {maintenant}\n{URL}"
-        envoyer_mail(" / ".join(changes), texte, mail_html(items, maintenant))
+        minutes = frequence(open(WORKFLOW).read()) if os.path.exists(WORKFLOW) else None
+        pied = [f"Dernière actualisation : {maintenant}"]
+        if minutes:  # ligne omise si le cron n'est pas au format "*/N"
+            pied.append(f"Vérification automatique environ toutes les {minutes} minutes")
+        texte = "\n".join(f"{nom} : {e.upper()}" + (f" – {d}" if d else "") for nom, e, d in items)
+        texte += "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
+        envoyer_mail(" / ".join(changes), texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
 
 
@@ -95,10 +109,13 @@ if __name__ == "__main__":
         n, c, i = bilan({"La Forclaz": "Ouvert", "Col des Montets": {"etat": "Ouvert", "depuis": None}},
                         {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"})
         assert c == ["⛔ Col de la Forclaz vient de fermer"]
-        assert i == [("Col de la Forclaz", "Fermé", "était ouvert"), ("Col des Montets", "Ouvert", "inchangé")]
+        assert i == [("Col de la Forclaz", "Fermé", "vient de fermer (était ouvert)"), ("Col des Montets", "Ouvert", "")]
+        assert bilan({"La Forclaz": "Fermé"}, {"La Forclaz": "Ouvert"})[2][0][2] == "vient de rouvrir (était fermé)"
         assert n == {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"}
         assert bilan(n, {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"})[1] == []  # rien ne change : pas d'e-mail
-        assert "FERMÉ" in mail_html(i, "09/12/2026 à 17h30")
+        assert "FERMÉ" in mail_html(i, ["Dernière actualisation : 09/12/2026 à 17h30"])
+        assert frequence('    - cron: "*/15 * * * *"   # toutes les 15 minutes') == "15"
+        assert frequence("cron: '0 * * * *'") is None
         print("ok")
     else:
         main()
