@@ -154,9 +154,9 @@ def main():
         items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
                  for it, (_, src, cherche) in zip(items, COLS.values())]
         minutes = frequence(open(WORKFLOW).read()) if os.path.exists(WORKFLOW) else None
-        pied = [f"Dernière actualisation : {maintenant}"]
+        pied = [f"Dernière actualisation : {maintenant}."]
         if minutes:  # ligne omise si le cron n'est pas au format "*/N"
-            pied.append(f"Vérification automatique environ toutes les {minutes} minutes")
+            pied.append(f"Vérification automatique environ toutes les {minutes} minutes.")
         texte = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         texte += "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
         envoyer_mail(" / ".join(changes), texte, mail_html(items, pied))
