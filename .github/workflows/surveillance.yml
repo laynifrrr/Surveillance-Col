@@ -8,12 +8,16 @@ on:
 permissions:
   contents: write             # pour enregistrer etat.json dans le dépôt
 
+concurrency: surveillance     # un seul passage à la fois, pas de collision
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main           # toujours la dernière version de etat.json
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python check.py
