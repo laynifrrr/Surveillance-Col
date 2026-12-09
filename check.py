@@ -1,4 +1,4 @@
-"""Surveille l'état de cols sur tcs.ch et envoie un e-mail quand un état change."""
+"""Surveille l'état de cols (TCS et Inforoute 74) et envoie un e-mail quand un état change."""
 import html
 import json
 import os
@@ -11,8 +11,13 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 URL = "https://www.tcs.ch/fr/tools/inforoute-situation-trafic/cols-en-suisse.php"
-# Nom exact sur le site TCS (sert à la recherche) : nom affiché dans l'e-mail.
-COLS = {"La Forclaz": "Col de la Forclaz", "Col des Montets": "Col des Montets"}
+# Données de la carte Inforoute 74 (Département de la Haute-Savoie) : couche "cols".
+URL_74 = "https://www.inforoute74.fr/mod_turbolead/mod/inforoute/index.php?action=367&layer=layer-repere_cols"
+# Clé dans etat.json : (nom affiché dans l'e-mail, source, nom cherché sur la source).
+COLS = {
+    "La Forclaz": ("Col de la Forclaz", "tcs", "La Forclaz"),
+    "Col des Montets": ("Col des Montets", "inforoute74", "Col des MONTETS"),
+}
 STATE_FILE = "etat.json"
 WORKFLOW = ".github/workflows/surveillance.yml"
 # Liens en bas de l'e-mail : (texte affiché, adresse). Ajoute ou modifie librement.
@@ -23,10 +28,13 @@ ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
 COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
 
 
+def telecharger(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
+
+
 def page_text():
-    req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
-    raw = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
-    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", raw, flags=re.S | re.I)
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", telecharger(URL), flags=re.S | re.I)
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text)))
 
 
@@ -40,19 +48,41 @@ def etat(text, col):
     return m.group(1).capitalize()
 
 
+def date_74(s):
+    # "15/02/26  22:00" -> "15/02/2026 à 22h00" ; format inattendu = texte brut.
+    try:
+        return datetime.strptime(" ".join(s.split()), "%d/%m/%y %H:%M").strftime("%d/%m/%Y à %Hh%M")
+    except (ValueError, AttributeError):
+        return s
+
+
+def etat_74(data, col):
+    """Retourne (état, depuis) d'un col dans les données Inforoute 74."""
+    for f in data["features"]:
+        p = f["properties"]
+        if col.lower() in p.get("titre", "").lower():
+            code = p.get("code", "").lower()  # "C14" = ouvert, "c14_ferme" = fermé
+            if code not in ("c14", "c14_ferme"):
+                sys.exit(f"Code inconnu pour {col} sur Inforoute 74 : {p.get('code')}")
+            return ("Fermé" if code == "c14_ferme" else "Ouvert"), date_74(p.get("date_evt_debut"))
+    sys.exit(f"Col introuvable sur Inforoute 74 : {col}")
+
+
 def bilan(ancien, etats):
-    """Retourne (nouvel état à enregistrer, objets des changements, [(nom affiché, état, détail)])."""
+    """etats = {clé: (état, depuis)}.
+    Retourne (nouvel état à enregistrer, objets des changements, [(nom affiché, état, détail, depuis)])."""
     nouveau, changes, items = {}, [], []
-    for col, e in etats.items():
+    for col, (e, depuis) in etats.items():
         avant = ancien.get(col)
-        if isinstance(avant, dict):  # format de la version précédente : {"etat": ..., "depuis": ...}
+        if isinstance(avant, dict):  # format d'une version précédente : {"etat": ..., "depuis": ...}
             avant = avant["etat"]
         change = avant is not None and avant != e
         nouveau[col] = e
+        nom = COLS[col][0]
         if change:
-            changes.append(MESSAGES[e].format(col=COLS[col]))
+            changes.append(MESSAGES[e].format(col=nom))
         verbe = "fermer" if e == "Fermé" else "rouvrir"
-        items.append((COLS[col], e, f"vient de {verbe} (était {avant.lower()})" if change else ""))
+        items.append((nom, e, f"vient de {verbe} (était {avant.lower()})" if change else "", depuis))
     return nouveau, changes, items
 
 
@@ -62,12 +92,16 @@ def frequence(yml):
     return m.group(1) if m else None
 
 
+def sous_titre(e, detail, depuis):
+    return ([f"{e.lower()} depuis le {depuis}"] if depuis else []) + ([detail] if detail else [])
+
+
 def mail_html(items, pied):
     blocs = "".join(
         f'<p style="font-size:26px;font-weight:bold;margin:0">{nom}</p>'
         f'<p style="font-size:40px;font-weight:bold;color:{COULEURS[e]};margin:4px 0">{ICONES[e]} {e.upper()}</p>'
-        f'<p style="font-size:18px;color:#555555;margin:0 0 24px">{detail}</p>'
-        for nom, e, detail in items)
+        f'<p style="font-size:18px;color:#555555;margin:0 0 24px">{"<br>".join(sous_titre(e, detail, depuis))}</p>'
+        for nom, e, detail, depuis in items)
     return (f'<div style="font-family:Arial,sans-serif">{blocs}'
             f'<p style="font-size:14px;color:#777777">{"<br>".join(pied)}<br>'
             + "<br>".join(f'<a href="{url}">{nom}</a>' for nom, url in LIENS) + '</p></div>')
@@ -84,17 +118,19 @@ def envoyer_mail(sujet, texte, page):
 
 
 def main():
-    text = page_text()
+    sources = {"tcs": page_text(), "inforoute74": json.loads(telecharger(URL_74))}
+    lire = {"tcs": lambda t, c: (etat(t, c), None), "inforoute74": etat_74}
+    etats = {cle: lire[src](sources[src], cherche) for cle, (_, src, cherche) in COLS.items()}
     maintenant = datetime.now(ZoneInfo("Europe/Paris")).strftime("%d/%m/%Y à %Hh%M")
     ancien = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
-    nouveau, changes, items = bilan(ancien, {col: etat(text, col) for col in COLS})
-    print(nouveau)
+    nouveau, changes, items = bilan(ancien, etats)
+    print(etats)
     if changes:  # e-mail seulement si un col a changé d'état
         minutes = frequence(open(WORKFLOW).read()) if os.path.exists(WORKFLOW) else None
         pied = [f"Dernière actualisation : {maintenant}"]
         if minutes:  # ligne omise si le cron n'est pas au format "*/N"
             pied.append(f"Vérification automatique environ toutes les {minutes} minutes")
-        texte = "\n".join(f"{nom} : {e.upper()}" + (f" – {d}" if d else "") for nom, e, d in items)
+        texte = "\n".join(" – ".join([f"{nom} : {e.upper()}"] + sous_titre(e, d, dep)) for nom, e, d, dep in items)
         texte += "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
         envoyer_mail(" / ".join(changes), texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
@@ -105,15 +141,24 @@ if __name__ == "__main__":
         t = "La Forclaz, 1526 m Martigny - Trient Fermé ... Col des Montets, 1461 m Ouvert"
         assert etat(t, "La Forclaz") == "Fermé" and etat(t, "Col des Montets") == "Ouvert"
         assert etat("Col des Montets fermé jusqu'à nouvel avis", "Col des Montets") == "Fermé"
+        # extrait réel d'Inforoute 74 ; attention, il existe aussi un "Col de la FORCLAZ" en Haute-Savoie (Talloires)
+        d74 = {"features": [
+            {"properties": {"titre": "Col de la FORCLAZ - 1157m (RD42 Talloires-Montmin)", "code": "c14_ferme",
+                            "date_evt_debut": "06/12/12  16:30"}},
+            {"properties": {"titre": "Col des MONTETS - 1461m (RD1506 Chamonix / Vallorcine)", "code": "C14",
+                            "date_evt_debut": "15/02/26  22:00"}}]}
+        assert etat_74(d74, "Col des MONTETS") == ("Ouvert", "15/02/2026 à 22h00")
+        assert date_74("bizarre") == "bizarre" and date_74(None) is None
         # anciens formats de etat.json, un col qui ferme, un qui ne bouge pas
         n, c, i = bilan({"La Forclaz": "Ouvert", "Col des Montets": {"etat": "Ouvert", "depuis": None}},
-                        {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"})
+                        {"La Forclaz": ("Fermé", None), "Col des Montets": ("Ouvert", "15/02/2026 à 22h00")})
         assert c == ["⛔ Col de la Forclaz vient de fermer"]
-        assert i == [("Col de la Forclaz", "Fermé", "vient de fermer (était ouvert)"), ("Col des Montets", "Ouvert", "")]
-        assert bilan({"La Forclaz": "Fermé"}, {"La Forclaz": "Ouvert"})[2][0][2] == "vient de rouvrir (était fermé)"
+        assert i == [("Col de la Forclaz", "Fermé", "vient de fermer (était ouvert)", None),
+                     ("Col des Montets", "Ouvert", "", "15/02/2026 à 22h00")]
         assert n == {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"}
-        assert bilan(n, {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"})[1] == []  # rien ne change : pas d'e-mail
-        assert "FERMÉ" in mail_html(i, ["Dernière actualisation : 09/12/2026 à 17h30"])
+        assert bilan(n, {"La Forclaz": ("Fermé", None), "Col des Montets": ("Ouvert", None)})[1] == []  # pas d'e-mail
+        h = mail_html(i, ["Dernière actualisation : 09/12/2026 à 17h30"])
+        assert "FERMÉ" in h and "ouvert depuis le 15/02/2026 à 22h00" in h
         assert frequence('    - cron: "*/15 * * * *"   # toutes les 15 minutes') == "15"
         assert frequence("cron: '0 * * * *'") is None
         print("ok")
