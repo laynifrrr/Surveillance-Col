@@ -11,8 +11,11 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 URL = "https://www.tcs.ch/fr/tools/inforoute-situation-trafic/cols-en-suisse.php"
-# Données de la carte Inforoute 74 (Département de la Haute-Savoie) : couche "cols".
-URL_74 = "https://www.inforoute74.fr/mod_turbolead/mod/inforoute/index.php?action=367&layer=layer-repere_cols"
+# Données de la carte Inforoute 74 (Département de la Haute-Savoie), une URL par couche.
+URL_74_COUCHE = "https://www.inforoute74.fr/mod_turbolead/mod/inforoute/index.php?action=367&layer="
+URL_74 = URL_74_COUCHE + "layer-repere_cols"
+# Couches d'événements où peut figurer la raison d'une fermeture (route barrée, déviation, danger...).
+COUCHES_EVENEMENTS = ["layer-closed_road", "layer-deviation", "layer-repere_danger", "layer-repere_autre"]
 # Clé dans etat.json : (nom affiché dans l'e-mail, source, nom cherché sur la source).
 COLS = {
     "La Forclaz": ("Col de la Forclaz", "tcs", "La Forclaz"),
@@ -68,6 +71,25 @@ def etat_74(data, col):
     sys.exit(f"Col introuvable sur Inforoute 74 : {col}")
 
 
+def raison_74(mot):
+    """Texte des événements Inforoute 74 qui mentionnent `mot` (ex. raison d'une fermeture).
+    Ne plante jamais : en cas de souci ou si rien n'est trouvé, retourne None et l'e-mail part sans."""
+    textes = []
+    for couche in COUCHES_EVENEMENTS:
+        try:
+            for f in json.loads(telecharger(URL_74_COUCHE + couche)).get("features", []):
+                p = f.get("properties") or {}
+                t = " – ".join(x for x in (p.get("titre"), p.get("description")) if isinstance(x, str) and x)
+                if mot.lower() in t.lower():
+                    t = re.sub(r"<br\s*/?>", " – ", html.unescape(t))
+                    t = re.sub(r"<[^>]+>|-{3,}", " ", t)
+                    textes.append(re.sub(r"(\s*–\s*)+", " – ", re.sub(r"\s+", " ", t)).strip(" –"))
+        except Exception:  # couche absente, réseau, format changé... on ignore cette couche
+            continue
+    texte = " / ".join(dict.fromkeys(t for t in textes if t))  # sans doublons
+    return (texte[:400] + "…" if len(texte) > 400 else texte) or None
+
+
 def bilan(ancien, etats):
     """etats = {clé: (état, depuis)}.
     Retourne (nouvel état à enregistrer, objets des changements, [(nom affiché, état, détail, depuis)])."""
@@ -92,16 +114,18 @@ def frequence(yml):
     return m.group(1) if m else None
 
 
-def sous_titre(e, detail, depuis):
-    return ([f"{e.lower()} depuis le {depuis}"] if depuis else []) + ([detail] if detail else [])
+def sous_titre(e, detail, depuis, raison=None):
+    return (([f"{e.lower()} depuis le {depuis}"] if depuis else []) + ([detail] if detail else [])
+            + ([f"Raison : {raison}"] if raison else []))
 
 
 def mail_html(items, pied):
-    blocs = "".join(
-        f'<p style="font-size:26px;font-weight:bold;margin:0">{nom}</p>'
-        f'<p style="font-size:40px;font-weight:bold;color:{COULEURS[e]};margin:4px 0">{ICONES[e]} {e.upper()}</p>'
-        f'<p style="font-size:18px;color:#555555;margin:0 0 24px">{"<br>".join(sous_titre(e, detail, depuis))}</p>'
-        for nom, e, detail, depuis in items)
+    blocs = ""
+    for nom, e, *reste in items:  # reste = détail, depuis, et éventuellement raison
+        lignes = "<br>".join(html.escape(l) for l in sous_titre(e, *reste))  # texte venu du web : échappé
+        blocs += (f'<p style="font-size:26px;font-weight:bold;margin:0">{nom}</p>'
+                  f'<p style="font-size:40px;font-weight:bold;color:{COULEURS[e]};margin:4px 0">{ICONES[e]} {e.upper()}</p>'
+                  f'<p style="font-size:18px;color:#555555;margin:0 0 24px">{lignes}</p>')
     return (f'<div style="font-family:Arial,sans-serif">{blocs}'
             f'<p style="font-size:14px;color:#777777">{"<br>".join(pied)}<br>'
             + "<br>".join(f'<a href="{url}">{nom}</a>' for nom, url in LIENS) + '</p></div>')
@@ -126,11 +150,14 @@ def main():
     nouveau, changes, items = bilan(ancien, etats)
     print(etats)
     if changes:  # e-mail seulement si un col a changé d'état
+        # Raison de fermeture : cherchée seulement pour un col Inforoute 74 fermé ("Col des MONTETS" -> "Montets").
+        items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
+                 for it, (_, src, cherche) in zip(items, COLS.values())]
         minutes = frequence(open(WORKFLOW).read()) if os.path.exists(WORKFLOW) else None
         pied = [f"Dernière actualisation : {maintenant}"]
         if minutes:  # ligne omise si le cron n'est pas au format "*/N"
             pied.append(f"Vérification automatique environ toutes les {minutes} minutes")
-        texte = "\n".join(" – ".join([f"{nom} : {e.upper()}"] + sous_titre(e, d, dep)) for nom, e, d, dep in items)
+        texte = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         texte += "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
         envoyer_mail(" / ".join(changes), texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
@@ -159,6 +186,25 @@ if __name__ == "__main__":
         assert bilan(n, {"La Forclaz": ("Fermé", None), "Col des Montets": ("Ouvert", None)})[1] == []  # pas d'e-mail
         h = mail_html(i, ["Dernière actualisation : 09/12/2026 à 17h30"])
         assert "FERMÉ" in h and "ouvert depuis le 15/02/2026 à 22h00" in h
+        # raison de fermeture : trouvée, nettoyée, et jamais d'erreur même si une couche plante
+        vraie = telecharger
+        couches = {URL_74_COUCHE + "layer-closed_road": json.dumps({"features": [
+            {"properties": {"titre": "RD1506 - Col des Montets - Route barrée",
+                            "description": "Risque d'avalanches<br />------<br />Passage par le tunnel réservé"}},
+            {"properties": {"titre": "RD909 - Aravis", "description": None}}]})}
+        def faux(u):
+            if u not in couches:
+                raise OSError("couche en panne")
+            return couches[u]
+        telecharger = faux
+        r = raison_74("Montets")
+        assert r == "RD1506 - Col des Montets - Route barrée – Risque d'avalanches – Passage par le tunnel réservé", r
+        assert raison_74("Inexistant") is None
+        telecharger = lambda u: "pas du json"
+        assert raison_74("Montets") is None
+        telecharger = vraie
+        h = mail_html([("Col des Montets", "Fermé", "", None, "<b>avalanche</b>")], ["x"])
+        assert "Raison : &lt;b&gt;avalanche&lt;/b&gt;" in h
         assert frequence('    - cron: "*/15 * * * *"   # toutes les 15 minutes') == "15"
         assert frequence("cron: '0 * * * *'") is None
         print("ok")
