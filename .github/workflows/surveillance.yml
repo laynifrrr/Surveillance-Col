@@ -2,7 +2,7 @@ name: Surveillance cols
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # toutes les 30 minutes
+    - cron: "*/15 * * * *"   # toutes les 30 minutes
   workflow_dispatch:          # bouton "Run workflow" pour tester à la main
 
 permissions:
