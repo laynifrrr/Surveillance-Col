@@ -442,9 +442,12 @@ def main():
         if not jour_actif(contenu, jour, heure):  # le "off" l'emporte toujours, même la nuit
             priorite = PUSHOVER_PRIORITE_OFF
             print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
-        elif est_la_nuit(contenu, heure):
+        elif est_la_nuit(contenu, heure) and any(it[2] and it[1] == "Fermé" for it in items):
             priorite = PUSHOVER_PRIORITE_NUIT
-            print("Nuit (jours.txt) : alarme Pushover d'urgence")
+            print("Nuit (jours.txt) et un col vient de fermer : alarme Pushover d'urgence")
+        elif est_la_nuit(contenu, heure):  # la nuit, une simple réouverture ne réveille pas
+            priorite = PUSHOVER_PRIORITE_OFF
+            print("Nuit (jours.txt), seulement une réouverture : notification Pushover silencieuse")
         else:
             priorite = PUSHOVER_PRIORITE
         image = image_cols(items, ici)
