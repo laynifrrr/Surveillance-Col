@@ -23,6 +23,8 @@ COLS = {
     "Col des Montets": ("Col des Montets", "inforoute74", "Col des MONTETS"),
 }
 STATE_FILE = "etat.json"
+JOURS_FILE = "jours.txt"
+JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 WORKFLOW = ".github/workflows/surveillance.yml"
 # Liens en bas de l'e-mail : (texte affiché, adresse). Ajoute ou modifie librement.
 LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute74.fr/")]
@@ -32,6 +34,8 @@ ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
 COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
 # Pushover : 1 = haute priorité (sonne même pendant les heures de silence), 0 = normal.
 PUSHOVER_PRIORITE = 1
+# Jours sur "off" dans jours.txt : -2 = message rangé dans l'appli, sans notification ni son.
+PUSHOVER_PRIORITE_OFF = -2
 
 
 def telecharger(url):
@@ -144,7 +148,16 @@ def envoyer_mail(sujet, texte, page):
         s.send_message(msg)
 
 
-def envoyer_pushover(titre, texte):
+def jour_actif(contenu, jour):
+    """Lit jours.txt : False seulement si la ligne du jour dit "off". Jour absent ou fichier absent = actif."""
+    for ligne in contenu.splitlines():
+        nom, _, valeur = ligne.partition(":")
+        if nom.strip().lower() == jour:
+            return valeur.strip().lower() != "off"
+    return True
+
+
+def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
     """Notification Pushover. Ne plante jamais : sans secrets ou si Pushover ne répond pas, l'e-mail part quand même."""
     token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
     if not (token and user):
@@ -152,7 +165,7 @@ def envoyer_pushover(titre, texte):
         return False
     data = urllib.parse.urlencode({
         "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
-        "priority": PUSHOVER_PRIORITE,
+        "priority": priorite,
     }).encode()
     try:
         urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
@@ -181,7 +194,12 @@ def main():
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         sujet = " / ".join(changes)
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
-        envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS))
+        jour = JOURS[datetime.now(ZoneInfo("Europe/Paris")).weekday()]
+        actif = jour_actif(open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else "", jour)
+        if not actif:
+            print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
+        envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
+                         PUSHOVER_PRIORITE if actif else PUSHOVER_PRIORITE_OFF)
         texte = lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
         envoyer_mail(sujet, texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
@@ -234,6 +252,9 @@ if __name__ == "__main__":
         # Pushover : sans secrets, ne fait rien et ne plante pas ; avec de faux secrets hors ligne, ne plante pas non plus
         os.environ.pop("PUSHOVER_TOKEN", None); os.environ.pop("PUSHOVER_USER", None)
         assert envoyer_pushover("titre", "texte") is False
+        assert jour_actif(open(JOURS_FILE).read(), "lundi")  # le vrai jours.txt se lit sans erreur
+        j = "# commentaire\nLundi : OFF\nmardi: on\n"
+        assert not jour_actif(j, "lundi") and jour_actif(j, "mardi") and jour_actif(j, "mercredi") and jour_actif("", "jeudi")
         print("ok")
     else:
         main()
