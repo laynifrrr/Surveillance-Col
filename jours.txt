@@ -1,5 +1,5 @@
 # Jours où la notification Pushover sonne : on = sonne (haute priorité),
-# off = le message arrive quand même dans l'appli Pushover, mais sans notification ni son.
+# off = la notification s'affiche quand même, mais sans son ni vibration.
 # Modifie seulement on/off. Un jour absent, ou ce fichier absent, compte comme on.
 # L'e-mail part tous les jours, et etat.json est toujours mis à jour.
 lundi: on

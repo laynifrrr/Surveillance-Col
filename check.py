@@ -34,8 +34,8 @@ ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
 COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
 # Pushover : 1 = haute priorité (sonne même pendant les heures de silence), 0 = normal.
 PUSHOVER_PRIORITE = 1
-# Jours sur "off" dans jours.txt : -2 = message rangé dans l'appli, sans notification ni son.
-PUSHOVER_PRIORITE_OFF = -2
+# Jours sur "off" dans jours.txt : -1 = notification affichée, sans son ni vibration.
+PUSHOVER_PRIORITE_OFF = -1
 
 
 def telecharger(url):
