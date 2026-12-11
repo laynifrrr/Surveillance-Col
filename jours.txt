@@ -4,7 +4,11 @@
 #   Exemple : "lundi: on, 22:00 off"  -> sonne jusqu'à 22h, puis silencieux jusqu'à minuit.
 #   Exemple : "samedi: off, 08:00 on, 20:00 off"  -> sonne seulement de 8h à 20h.
 # Un jour absent, ou ce fichier absent, compte comme on.
-# L'e-mail part tous les jours, et etat.json est toujours mis à jour.
+# Nuit : entre ces deux heures, si le jour est sur on, Pushover envoie une alarme d'urgence
+#   qui sonne en boucle jusqu'à ce que tu appuies sur "J'ai vu" (3 h max). Sur off, ça reste silencieux.
+#   Supprime la ligne "nuit:" pour ne jamais avoir d'alarme.
+# L'e-mail ne part que si Pushover échoue ; etat.json est toujours mis à jour.
+nuit: 20:00 - 09:00
 lundi: on, 20:00 off
 mardi: off, 14:00 on
 mercredi: on

@@ -38,6 +38,11 @@ COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
 PUSHOVER_PRIORITE = 1
 # Jours sur "off" dans jours.txt : -1 = notification affichée, sans son ni vibration.
 PUSHOVER_PRIORITE_OFF = -1
+# La nuit (ligne "nuit:" de jours.txt), si le jour est sur "on" : 2 = urgence, sonne comme un réveil
+# toutes les PUSHOVER_REPETE secondes (30 minimum) jusqu'à "J'ai vu", pendant PUSHOVER_DUREE secondes au plus (3 h max).
+PUSHOVER_PRIORITE_NUIT = 2
+PUSHOVER_REPETE = 30
+PUSHOVER_DUREE = 10800
 
 
 def telecharger(url):
@@ -173,6 +178,20 @@ def jour_actif(contenu, jour, heure="00:00"):
     return True
 
 
+def est_la_nuit(contenu, heure):
+    """Ligne "nuit: 22:00 - 07:00" de jours.txt (aussi "22h - 7h"). Peut passer minuit. Ligne absente ou illisible = jamais la nuit."""
+    for ligne in contenu.splitlines():
+        nom, _, valeur = ligne.partition(":")
+        if nom.strip().lower() != "nuit":
+            continue
+        h = re.findall(r"(\d{1,2})\s*[h:]\s*(\d{2})?", valeur)
+        if len(h) != 2:
+            return False
+        debut, fin = (f"{int(a):02d}:{b or '00'}" for a, b in h)
+        return debut <= heure < fin if debut <= fin else (heure >= debut or heure < fin)
+    return False
+
+
 def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
     """Notification Pushover. Ne plante jamais. Retourne None si elle est partie, sinon la raison de l'échec (texte)."""
     token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
@@ -181,6 +200,7 @@ def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
     data = urllib.parse.urlencode({
         "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
         "priority": priorite,
+        **({"retry": PUSHOVER_REPETE, "expire": PUSHOVER_DUREE, "sound": "persistent"} if priorite == 2 else {}),
     }).encode()
     try:
         urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
@@ -216,11 +236,18 @@ def main():
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
         ici = datetime.now(ZoneInfo("Europe/Paris"))
         jour = JOURS[ici.weekday()]
-        actif = jour_actif(open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else "", jour, ici.strftime("%H:%M"))
-        if not actif:
+        contenu = open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else ""
+        heure = ici.strftime("%H:%M")
+        if not jour_actif(contenu, jour, heure):  # le "off" l'emporte toujours, même la nuit
+            priorite = PUSHOVER_PRIORITE_OFF
             print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
+        elif est_la_nuit(contenu, heure):
+            priorite = PUSHOVER_PRIORITE_NUIT
+            print("Nuit (jours.txt) : alarme Pushover d'urgence")
+        else:
+            priorite = PUSHOVER_PRIORITE
         erreur = envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
-                                  PUSHOVER_PRIORITE if actif else PUSHOVER_PRIORITE_OFF)
+                                  priorite)
         if erreur:  # e-mail de secours seulement si Pushover a échoué
             print(erreur)
             alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
@@ -296,6 +323,13 @@ if __name__ == "__main__":
         assert jour_actif(j, "lundi", "21:59") and not jour_actif(j, "lundi", "22:00")
         assert not jour_actif(j, "samedi", "07:59") and jour_actif(j, "samedi", "08:00") and not jour_actif(j, "samedi", "20:15")
         assert jour_actif(j, "dimanche", "07:29") and not jour_actif(j, "dimanche", "09:00")
+        n = "nuit: 22:00 - 07:00"
+        assert est_la_nuit(n, "23:15") and est_la_nuit(n, "02:00") and est_la_nuit(n, "22:00")
+        assert not est_la_nuit(n, "07:00") and not est_la_nuit(n, "12:00") and not est_la_nuit("", "23:00")
+        assert est_la_nuit("Nuit : 1h - 5h30", "05:29") and not est_la_nuit("nuit: 1h - 5h30", "05:30")
+        assert not est_la_nuit("nuit: bidon", "23:00")
+        est_la_nuit(open(JOURS_FILE).read(), "23:00")  # le vrai jours.txt se lit sans erreur
+        assert jour_actif("nuit: 22:00 - 07:00\nlundi: on", "lundi")  # la ligne nuit ne gêne pas les jours
         print("ok")
     else:
         main()
