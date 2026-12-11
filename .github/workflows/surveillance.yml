@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - run: pip install pillow   # pour dessiner l'image jointe à la notification (sans Pillow : notification en texte)
+        continue-on-error: true
       - run: python check.py
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}

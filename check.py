@@ -43,6 +43,30 @@ PUSHOVER_PRIORITE_OFF = -1
 PUSHOVER_PRIORITE_NUIT = 2
 PUSHOVER_REPETE = 30
 PUSHOVER_DUREE = 10800
+# Bouton de la notification Pushover : la page du premier col qui vient de changer.
+PAGES = {"tcs": URL, "inforoute74": "https://www.inforoute74.fr/"}
+
+# Image jointe à la notification (maquettes B3/B4) : un petit paysage par col.
+# Col qui n'a pas changé = pastille FERMÉ/OUVERT ; col qui vient de changer = bandeau + barrière qui bouge.
+POLICE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "polices", "Roboto.ttf")
+INFOS_COLS = {"Col de la Forclaz": "1526 m · Suisse", "Col des Montets": "1461 m · France"}  # par nom affiché
+JOURS_COURTS = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."]
+MOIS_COURTS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+TEINTES = {
+    "Fermé": {"fond": "#2a1519", "montagne": "#46242b", "colline": "#5c2d36", "neige": "#f0dfe2", "route": "#e6c8cd",
+              "texte": "#e8cfd3", "vif": "#ff6b6b", "sombre": "#2a0b0b", "fleche": "#ffb3b3", "etiquette": "#ff8a8a",
+              "crete": [(0, 96), (60, 78), (110, 88), (170, 54), (230, 80), (290, 66), (354, 88)],
+              "neiges": [[(160, 61), (170, 54), (180, 62), (174, 60), (170, 64), (165, 60)]],
+              "colline_pts": [(0, 112), (90, 94), (177, 76), (260, 94), (354, 106)],
+              "route_pts": [((0, 124), (60, 116), (120, 100), (177, 80)), ((177, 80), (230, 96), (300, 110), (354, 120))]},
+    "Ouvert": {"fond": "#0e2420", "montagne": "#1d4536", "colline": "#27594a", "neige": "#e3f1ea", "route": "#cfe8dc",
+               "texte": "#cfe6dc", "vif": "#5fd99a", "sombre": "#06261a", "fleche": "#a8f0c8", "etiquette": "#7ff0b3",
+               "crete": [(0, 94), (54, 74), (104, 86), (176, 56), (236, 80), (298, 66), (354, 84)],
+               "neiges": [[(166, 63), (176, 56), (186, 64), (180, 62), (176, 66), (171, 62)],
+                          [(46, 80), (54, 74), (62, 79), (58, 78), (54, 81)]],
+               "colline_pts": [(0, 112), (92, 92), (178, 78), (262, 92), (354, 104)],
+               "route_pts": [((0, 124), (60, 116), (120, 100), (178, 82)), ((178, 82), (232, 96), (300, 110), (354, 120))]},
+}
 
 
 def telecharger(url):
@@ -192,18 +216,169 @@ def est_la_nuit(contenu, heure):
     return False
 
 
-def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
-    """Notification Pushover. Ne plante jamais. Retourne None si elle est partie, sinon la raison de l'échec (texte)."""
+def courbe(points, n=60):
+    """Points le long d'une courbe de Bézier (2 à 4 points de contrôle)."""
+    def pt(t, ps):
+        while len(ps) > 1:
+            ps = [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) for a, b in zip(ps, ps[1:])]
+        return ps[0]
+    return [pt(i / n, list(points)) for i in range(n + 1)]
+
+
+def pointilles(d, pts, plein, vide, **style):
+    """Trace une ligne en pointillés le long de `pts`."""
+    reste, trace = plein, True
+    for a, b in zip(pts, pts[1:]):
+        lg = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+        pos = 0
+        while lg - pos > 1e-9:
+            pas = min(reste, lg - pos)
+            if trace:
+                f0, f1 = pos / lg, (pos + pas) / lg
+                d.line([(a[0] + (b[0] - a[0]) * f0, a[1] + (b[1] - a[1]) * f0),
+                        (a[0] + (b[0] - a[0]) * f1, a[1] + (b[1] - a[1]) * f1)], **style)
+            pos += pas
+            reste -= pas
+            if reste <= 1e-9:
+                trace = not trace
+                reste = plein if trace else vide
+
+
+def image_cols(items, quand):
+    """Image PNG (maquettes B3/B4) : un paysage par col, bandeau « VIENT DE … » sur ceux qui viennent de changer.
+    items = [(nom affiché, état, détail, depuis, ...)] ; détail non vide = le col vient de changer.
+    Ne plante jamais : retourne None si Pillow manque ou en cas de souci (la notification part alors en texte)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        S = 4  # dessin 4 fois plus grand puis réduit de moitié : traits lisses, image finale 708 px de large
+        polices = {}
+
+        def police(taille, graisse):
+            if (taille, graisse) not in polices:
+                try:
+                    f = ImageFont.truetype(POLICE, taille * S)
+                    f.set_variation_by_axes([graisse, 100])  # axes de Roboto : graisse, largeur
+                except Exception:  # police absente : DejaVu (présente sur GitHub), sinon police de Pillow
+                    try:
+                        f = ImageFont.truetype("DejaVuSans-Bold.ttf" if graisse >= 600 else "DejaVuSans.ttf", taille * S)
+                    except Exception:
+                        f = ImageFont.load_default(taille * S)
+                polices[taille, graisse] = f
+            return polices[taille, graisse]
+
+        P = lambda pts: [(x * S, y * S) for x, y in pts]
+        hauteur = 48 + sum(2 + (30 if it[2] else 0) + 132 for it in items)
+        img = Image.new("RGB", (354 * S, hauteur * S), "#0f1b2a")
+        d = ImageDraw.Draw(img, "RGBA")
+        d.text((16 * S, 24 * S), "ÉTAT DES COLS", font=police(13, 500), fill="#9dbde0", anchor="lm")
+        date = f"{JOURS_COURTS[quand.weekday()]} {quand.day} {MOIS_COURTS[quand.month - 1]} · {quand:%Hh%M}"
+        d.text((338 * S, 24 * S), date, font=police(17, 700), fill="#ffffff", anchor="rm")
+        y = 48
+        for nom, e, detail, depuis, *_ in items:
+            t, change = TEINTES[e], bool(detail)
+            y += 2
+            if change:  # bandeau : flèche vers le bas = vient de fermer, vers le haut = vient d'ouvrir
+                d.rectangle(P([(0, y), (354, y + 30)]), fill=t["vif"])
+                d.ellipse(P([(12, y + 6), (30, y + 24)]), fill=t["sombre"])
+                sens = 1 if e == "Fermé" else -1
+                d.line(P([(21, y + 15 - 4 * sens), (21, y + 15 + 4 * sens)]), fill=t["vif"], width=2 * S)
+                d.line(P([(17.5, y + 15 + 0.5 * sens), (21, y + 15 + 4 * sens), (24.5, y + 15 + 0.5 * sens)]),
+                       fill=t["vif"], width=2 * S, joint="curve")
+                d.text((38 * S, (y + 15) * S), "VIENT DE FERMER" if e == "Fermé" else "VIENT D'OUVRIR",
+                       font=police(14, 700), fill=t["sombre"], anchor="lm")
+                d.text((342 * S, (y + 15) * S), f"{quand:%Hh%M}", font=police(14, 700), fill=t["sombre"], anchor="rm")
+                y += 30
+            # paysage
+            decale = lambda pts: [(x, y + v) for x, v in pts]
+            d.rectangle(P([(0, y), (354, y + 132)]), fill=t["fond"])
+            d.polygon(P(decale(t["crete"]) + [(354, y + 132), (0, y + 132)]), fill=t["montagne"])
+            for neige in t["neiges"]:
+                d.polygon(P(decale(neige)), fill=t["neige"])
+            d.polygon(P(decale(t["colline_pts"]) + [(354, y + 132), (0, y + 132)]), fill=t["colline"])
+            for seg in t["route_pts"]:
+                pointilles(d, P(courbe(decale(seg))), 6 * S, 5 * S, fill=t["route"], width=int(2.5 * S))
+            if e == "Fermé":  # barrière baissée sur la route
+                for x in (161, 190):
+                    d.rectangle(P([(x, y + 64), (x + 3, y + 82)]), fill="#e6e6e6")
+                d.rectangle(P([(158, y + 62), (196, y + 70)]), fill="#ffffff")
+                for x in (158, 172, 186):
+                    d.rectangle(P([(x, y + 62), (x + 7, y + 70)]), fill="#e53935")
+                if change:  # flèche courbe : la barrière vient de descendre
+                    pointilles(d, P(courbe([(164, y + 28), (198, y + 24), (200, y + 54)])), 4 * S, 3 * S,
+                               fill=t["fleche"], width=2 * S)
+                    d.polygon(P([(195, y + 53), (205, y + 53), (200, y + 62)]), fill=t["fleche"])
+            elif change:  # barrière levée + flèche courbe : elle vient de monter
+                d.rectangle(P([(161, y + 64), (164, y + 82)]), fill="#e6e6e6")
+                d.rectangle(P([(190, y + 72), (193, y + 82)]), fill="#e6e6e6")
+                d.rectangle(P([(159, y + 26), (166, y + 66)]), fill="#ffffff")
+                for v in (26, 40, 54):
+                    d.rectangle(P([(159, y + v), (166, y + v + 7)]), fill="#e53935")
+                pointilles(d, P(courbe([(202, y + 62), (204, y + 30), (175, y + 28)])), 4 * S, 3 * S,
+                           fill=t["fleche"], width=2 * S)
+                d.polygon(P([(176, y + 23), (176, y + 33), (167, y + 28)]), fill=t["fleche"])
+            # textes
+            d.text((14 * S, (y + 22) * S), nom, font=police(17, 500), fill="#ffffff", anchor="lm")
+            sous = INFOS_COLS.get(nom, "")
+            if depuis and not change:
+                depuis = depuis.replace(f"/{quand.year} à", " à")  # année en cours : inutile
+                sous += (" · " if sous else "") + "depuis le " + (depuis if len(depuis) <= 20 else depuis[:19] + "…")
+            d.text((14 * S, (y + 43) * S), sous, font=police(13, 400), fill=t["texte"], anchor="lm")
+            if change:  # étiquette « ouvert → FERMÉ » (ancien état barré)
+                avant, apres = ("ouvert", "FERMÉ") if e == "Fermé" else ("fermé", "OUVERT")
+                f1, f2 = police(13, 400), police(13, 700)
+                l1, l2, l3 = d.textlength(avant, font=f1), 22 * S, d.textlength(apres, font=f2)
+                x = 342 * S - (l1 + l2 + l3) - 20 * S
+                d.rounded_rectangle([x, (y + 12) * S, 342 * S, (y + 36) * S], radius=12 * S, fill=(0, 0, 0, 115))
+                x += 10 * S
+                d.text((x, (y + 24) * S), avant, font=f1, fill=t["texte"], anchor="lm")
+                d.line([(x, (y + 24.5) * S), (x + l1, (y + 24.5) * S)], fill=t["texte"], width=int(1.2 * S))
+                a = x + l1  # flèche dessinée : Roboto n'a pas le caractère « → »
+                d.line([(a + 5 * S, (y + 24) * S), (a + 16 * S, (y + 24) * S)], fill=t["texte"], width=int(1.5 * S))
+                d.line([(a + 12.5 * S, (y + 20.5) * S), (a + 16 * S, (y + 24) * S), (a + 12.5 * S, (y + 27.5) * S)],
+                       fill=t["texte"], width=int(1.5 * S), joint="curve")
+                d.text((x + l1 + l2, (y + 24) * S), apres, font=f2, fill=t["etiquette"], anchor="lm")
+            else:  # pastille FERMÉ / OUVERT
+                f = police(13, 700)
+                l = d.textlength(e.upper(), font=f)
+                x = 342 * S - l - 20 * S
+                d.rounded_rectangle([x, (y + 12) * S, 342 * S, (y + 36) * S], radius=12 * S, fill=t["vif"])
+                d.text((x + 10 * S, (y + 24) * S), e.upper(), font=f, fill=t["sombre"], anchor="lm")
+            y += 132
+        img = img.resize((354 * 2, hauteur * 2), Image.LANCZOS)
+        sortie = __import__("io").BytesIO()
+        img.save(sortie, "PNG", optimize=True)
+        return sortie.getvalue()
+    except Exception as erreur:
+        print(f"Image non créée, notification en texte : {erreur}")
+        return None
+
+
+def formulaire(champs, image=None):
+    """Corps multipart/form-data (nécessaire pour joindre une image à Pushover). Retourne (corps, type)."""
+    limite = "surveillance" + os.urandom(8).hex()
+    corps = b"".join(f'--{limite}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                     for k, v in champs.items())
+    if image:
+        corps += (f'--{limite}\r\nContent-Disposition: form-data; name="attachment"; filename="cols.png"\r\n'
+                  'Content-Type: image/png\r\n\r\n').encode() + image + b"\r\n"
+    return corps + f"--{limite}--\r\n".encode(), f"multipart/form-data; boundary={limite}"
+
+
+def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE, image=None, lien=None):
+    """Notification Pushover, avec éventuellement une image jointe et un bouton lien (url, texte du bouton).
+    Ne plante jamais. Retourne None si elle est partie, sinon la raison de l'échec (texte)."""
     token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
     if not (token and user):
         return "Pushover n'est pas configuré (secrets PUSHOVER_TOKEN / PUSHOVER_USER absents sur GitHub)."
-    data = urllib.parse.urlencode({
+    corps, type_ = formulaire({
         "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
         "priority": priorite,
         **({"retry": PUSHOVER_REPETE, "expire": PUSHOVER_DUREE, "sound": "persistent"} if priorite == 2 else {}),
-    }).encode()
+        **({"url": lien[0], "url_title": lien[1]} if lien else {}),
+    }, image)
     try:
-        urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
+        req = urllib.request.Request("https://api.pushover.net/1/messages.json", corps, {"Content-Type": type_})
+        urllib.request.urlopen(req, timeout=30)
         return None
     except urllib.error.HTTPError as e:  # Pushover a répondu mais refusé : il explique pourquoi dans "errors"
         try:
@@ -258,8 +433,15 @@ def main():
             print("Nuit (jours.txt) : alarme Pushover d'urgence")
         else:
             priorite = PUSHOVER_PRIORITE
-        erreur = envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
-                                  priorite)
+        image = image_cols(items, ici)
+        src_change = next(src for it, (_, src, _c) in zip(items, COLS.values()) if it[2])
+        if image:  # titre court + image ; le détail est dans l'image
+            titre = ("🧪 TEST – " if test else "") + " · ".join(f"{it[0].split()[-1]} {it[1].lower()}" for it in items)
+            texte = f"Changement détecté à {ici:%Hh%M}. Détail ci-dessous."
+        else:  # sans image : l'ancien texte complet, liens compris
+            titre = sujet
+            texte = lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS)
+        erreur = envoyer_pushover(titre, texte, priorite, image, (PAGES[src_change], "Voir l'état en direct"))
         if erreur:  # e-mail de secours seulement si Pushover a échoué
             print(erreur)
             alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
@@ -348,6 +530,23 @@ if __name__ == "__main__":
         assert not est_la_nuit("nuit: bidon", "23:00")
         est_la_nuit(open(JOURS_FILE).read(), "23:00")  # le vrai jours.txt se lit sans erreur
         assert jour_actif("nuit: 22:00 - 07:00\nlundi: on", "lundi")  # la ligne nuit ne gêne pas les jours
+        # image jointe : un col qui vient de fermer + un qui ne bouge pas, puis les deux qui changent
+        quand = datetime(2026, 12, 11, 2, 3)
+        png = image_cols(i, quand)
+        assert png and png[:8] == b"\x89PNG\r\n\x1a\n", "image non créée"
+        deux = [("Col de la Forclaz", "Fermé", "vient de fermer", None), ("Col des Montets", "Ouvert", "vient de rouvrir", "x")]
+        assert image_cols(deux, quand)[:4] == b"\x89PNG"
+        assert image_cols([("Col inconnu", "Bizarre", "", None)], quand) is None  # souci = None, pas de plantage
+        # Pushover avec image et bouton lien : envoyé en multipart
+        os.environ["PUSHOVER_TOKEN"] = os.environ["PUSHOVER_USER"] = "faux"
+        envoye = []
+        urllib.request.urlopen = lambda req, **k: envoye.append(req)
+        assert envoyer_pushover("t", "x", 1, png, ("https://exemple.fr", "Voir l'état en direct")) is None
+        corps = envoye[0].data
+        assert b'name="url_title"' in corps and b'filename="cols.png"' in corps and png in corps
+        assert envoye[0].get_header("Content-type").startswith("multipart/form-data; boundary=")
+        urllib.request.urlopen = vrai_urlopen
+        os.environ.pop("PUSHOVER_TOKEN"); os.environ.pop("PUSHOVER_USER")
         print("ok")
     else:
         main()
