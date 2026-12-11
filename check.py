@@ -148,12 +148,25 @@ def envoyer_mail(sujet, texte, page):
         s.send_message(msg)
 
 
-def jour_actif(contenu, jour):
-    """Lit jours.txt : False seulement si la ligne du jour dit "off". Jour absent ou fichier absent = actif."""
+def jour_actif(contenu, jour, heure="00:00"):
+    """Lit jours.txt. Ligne du jour : état de départ, puis éventuellement "HH:MM état" séparés par des virgules,
+    ex. "lundi: on, 22:00 off" ou "samedi: off, 08h00 on, 20h00 off". False seulement si l'état à `heure` est off.
+    Jour absent ou fichier absent = actif ; morceau illisible = ignoré."""
     for ligne in contenu.splitlines():
         nom, _, valeur = ligne.partition(":")
-        if nom.strip().lower() == jour:
-            return valeur.strip().lower() != "off"
+        if nom.strip().lower() != jour:
+            continue
+        morceaux = [m.strip().lower() for m in valeur.split(",")]
+        etat_courant = morceaux[0] != "off"
+        changements = []
+        for m in morceaux[1:]:
+            h = re.fullmatch(r"(\d{1,2})\s*[h:]\s*(\d{2})?\s+(on|off)", m)
+            if h:
+                changements.append((f"{int(h.group(1)):02d}:{h.group(2) or '00'}", h.group(3) != "off"))
+        for debut, actif in sorted(changements):
+            if heure >= debut:
+                etat_courant = actif
+        return etat_courant
     return True
 
 
@@ -194,8 +207,9 @@ def main():
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         sujet = " / ".join(changes)
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
-        jour = JOURS[datetime.now(ZoneInfo("Europe/Paris")).weekday()]
-        actif = jour_actif(open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else "", jour)
+        ici = datetime.now(ZoneInfo("Europe/Paris"))
+        jour = JOURS[ici.weekday()]
+        actif = jour_actif(open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else "", jour, ici.strftime("%H:%M"))
         if not actif:
             print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
         envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
@@ -255,6 +269,10 @@ if __name__ == "__main__":
         assert jour_actif(open(JOURS_FILE).read(), "lundi")  # le vrai jours.txt se lit sans erreur
         j = "# commentaire\nLundi : OFF\nmardi: on\n"
         assert not jour_actif(j, "lundi") and jour_actif(j, "mardi") and jour_actif(j, "mercredi") and jour_actif("", "jeudi")
+        j = "lundi: on, 22:00 off\nsamedi: off, 8h on, 20h00 off\ndimanche: on, bidon, 7:30 off"
+        assert jour_actif(j, "lundi", "21:59") and not jour_actif(j, "lundi", "22:00")
+        assert not jour_actif(j, "samedi", "07:59") and jour_actif(j, "samedi", "08:00") and not jour_actif(j, "samedi", "20:15")
+        assert jour_actif(j, "dimanche", "07:29") and not jour_actif(j, "dimanche", "09:00")
         print("ok")
     else:
         main()

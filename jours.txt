@@ -1,6 +1,9 @@
 # Jours où la notification Pushover sonne : on = sonne (haute priorité),
 # off = la notification s'affiche quand même, mais sans son ni vibration.
-# Modifie seulement on/off. Un jour absent, ou ce fichier absent, compte comme on.
+# Horaires (heure de Paris) : après l'état de départ, ajoute ", HH:MM on" ou ", HH:MM off".
+#   Exemple : "lundi: on, 22:00 off"  -> sonne jusqu'à 22h, puis silencieux jusqu'à minuit.
+#   Exemple : "samedi: off, 08:00 on, 20:00 off"  -> sonne seulement de 8h à 20h.
+# Un jour absent, ou ce fichier absent, compte comme on.
 # L'e-mail part tous les jours, et etat.json est toujours mis à jour.
 lundi: on
 mardi: on
