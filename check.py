@@ -1,10 +1,12 @@
-"""Surveille l'état de cols (TCS et Inforoute 74) et envoie un e-mail + une notification Pushover quand un état change."""
+"""Surveille l'état de cols (TCS et Inforoute 74) et envoie une notification Pushover quand un état change.
+L'e-mail ne part qu'en secours, si Pushover échoue, avec la raison de l'échec."""
 import html
 import json
 import os
 import re
 import smtplib
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -126,8 +128,9 @@ def sous_titre(e, detail, depuis, raison=None):
             + ([f"Raison : {raison}"] if raison else []))
 
 
-def mail_html(items, pied):
-    blocs = ""
+def mail_html(items, pied, alerte=None):
+    blocs = (f'<p style="font-size:16px;background:#fff3cd;border:1px solid #e0a800;padding:10px;margin:0 0 24px">'
+             f'{html.escape(alerte)}</p>') if alerte else ""
     for nom, e, *reste in items:  # reste = détail, depuis, et éventuellement raison
         lignes = "<br>".join(html.escape(l) for l in sous_titre(e, *reste))  # texte venu du web : échappé
         blocs += (f'<p style="font-size:26px;font-weight:bold;margin:0">{nom}</p>'
@@ -171,21 +174,25 @@ def jour_actif(contenu, jour, heure="00:00"):
 
 
 def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
-    """Notification Pushover. Ne plante jamais : sans secrets ou si Pushover ne répond pas, l'e-mail part quand même."""
+    """Notification Pushover. Ne plante jamais. Retourne None si elle est partie, sinon la raison de l'échec (texte)."""
     token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
     if not (token and user):
-        print("Pushover non configuré (secrets PUSHOVER_TOKEN / PUSHOVER_USER absents)")
-        return False
+        return "Pushover n'est pas configuré (secrets PUSHOVER_TOKEN / PUSHOVER_USER absents sur GitHub)."
     data = urllib.parse.urlencode({
         "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
         "priority": priorite,
     }).encode()
     try:
         urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
-        return True
-    except Exception as e:
-        print(f"Pushover a échoué : {e}")
-        return False
+        return None
+    except urllib.error.HTTPError as e:  # Pushover a répondu mais refusé : il explique pourquoi dans "errors"
+        try:
+            detail = " ; ".join(json.loads(e.read()).get("errors", []))
+        except Exception:
+            detail = ""
+        return f"Pushover a refusé la notification (code {e.code})" + (f" : {detail}" if detail else ".")
+    except Exception as e:  # pas de réponse : réseau, délai dépassé, serveur en panne...
+        return f"Pushover n'a pas pu être joint : {e}"
 
 
 def main():
@@ -196,7 +203,7 @@ def main():
     ancien = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
     nouveau, changes, items = bilan(ancien, etats)
     print(etats)
-    if changes:  # e-mail + notification seulement si un col a changé d'état
+    if changes:  # notification seulement si un col a changé d'état
         # Raison de fermeture : cherchée seulement pour un col Inforoute 74 fermé ("Col des MONTETS" -> "Montets").
         items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
                  for it, (_, src, cherche) in zip(items, COLS.values())]
@@ -212,10 +219,13 @@ def main():
         actif = jour_actif(open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else "", jour, ici.strftime("%H:%M"))
         if not actif:
             print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
-        envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
-                         PUSHOVER_PRIORITE if actif else PUSHOVER_PRIORITE_OFF)
-        texte = lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
-        envoyer_mail(sujet, texte, mail_html(items, pied))
+        erreur = envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS),
+                                  PUSHOVER_PRIORITE if actif else PUSHOVER_PRIORITE_OFF)
+        if erreur:  # e-mail de secours seulement si Pushover a échoué
+            print(erreur)
+            alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
+            texte = alerte + "\n\n" + lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
+            envoyer_mail(sujet, texte, mail_html(items, pied, alerte))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
 
 
@@ -265,7 +275,20 @@ if __name__ == "__main__":
         assert frequence("cron: '0 * * * *'") is None
         # Pushover : sans secrets, ne fait rien et ne plante pas ; avec de faux secrets hors ligne, ne plante pas non plus
         os.environ.pop("PUSHOVER_TOKEN", None); os.environ.pop("PUSHOVER_USER", None)
-        assert envoyer_pushover("titre", "texte") is False
+        assert "pas configuré" in envoyer_pushover("titre", "texte")
+        os.environ["PUSHOVER_TOKEN"] = os.environ["PUSHOVER_USER"] = "faux"
+        vrai_urlopen = urllib.request.urlopen
+        def refus(*a, **k):
+            raise urllib.error.HTTPError("u", 400, "Bad", {}, __import__("io").BytesIO(b'{"errors":["user key is invalid"]}'))
+        urllib.request.urlopen = refus
+        assert envoyer_pushover("t", "x") == "Pushover a refusé la notification (code 400) : user key is invalid"
+        urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(TimeoutError("timed out"))
+        assert envoyer_pushover("t", "x") == "Pushover n'a pas pu être joint : timed out"
+        urllib.request.urlopen = lambda *a, **k: None
+        assert envoyer_pushover("t", "x") is None
+        urllib.request.urlopen = vrai_urlopen
+        os.environ.pop("PUSHOVER_TOKEN"); os.environ.pop("PUSHOVER_USER")
+        assert "Raison : &lt;x&gt;" in mail_html(i, ["p"], "Raison : <x>")
         assert jour_actif(open(JOURS_FILE).read(), "lundi")  # le vrai jours.txt se lit sans erreur
         j = "# commentaire\nLundi : OFF\nmardi: on\n"
         assert not jour_actif(j, "lundi") and jour_actif(j, "mardi") and jour_actif(j, "mercredi") and jour_actif("", "jeudi")
