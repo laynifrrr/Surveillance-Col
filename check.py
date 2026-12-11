@@ -390,12 +390,24 @@ def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE, image=None, lien=
         return f"Pushover n'a pas pu être joint : {e}"
 
 
-def forcer_test(etats, ancien, col, e):
-    """Mode test : force `col` à l'état `e` et fait croire qu'il était dans l'état inverse, pour déclencher l'alerte."""
-    if col not in COLS or e not in ICONES:
-        sys.exit(f"Test impossible : col « {col} » ou état « {e} » inconnu")
-    etats = {**etats, col: (e, etats[col][1])}
-    return etats, {**ancien, col: "Ouvert" if e == "Fermé" else "Fermé"}
+# Mode test : un menu par col dans "Run workflow". Choix -> (état forcé, état d'avant).
+TEST_VARIABLES = {"La Forclaz": "TEST_FORCLAZ", "Col des Montets": "TEST_MONTETS"}
+TEST_CHOIX = {"vient de fermer": ("Fermé", "Ouvert"), "vient d'ouvrir": ("Ouvert", "Fermé"),
+              "déjà fermé": ("Fermé", "Fermé"), "déjà ouvert": ("Ouvert", "Ouvert")}
+
+
+def forcer_test(etats, ancien, choix):
+    """Mode test : choix = {clé du col: choix du menu}. « état réel » (ou vide) = état réel, sans changement."""
+    etats, ancien = dict(etats), dict(ancien)
+    for col, c in choix.items():
+        if c in ("", "état réel"):
+            ancien[col] = etats[col][0]  # un vrai changement en cours n'est pas mélangé au test
+        elif c in TEST_CHOIX:
+            e, avant = TEST_CHOIX[c]
+            etats[col], ancien[col] = (e, etats[col][1]), avant
+        else:
+            sys.exit(f"Test impossible : choix « {c} » inconnu pour {col}")
+    return etats, ancien
 
 
 def main():
@@ -404,12 +416,14 @@ def main():
     etats = {cle: lire[src](sources[src], cherche) for cle, (_, src, cherche) in COLS.items()}
     maintenant = datetime.now(ZoneInfo("Europe/Paris")).strftime("%d/%m/%Y à %Hh%M")
     ancien = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
-    test_col = os.environ.get("TEST_COL", "")
-    test = test_col not in ("", "aucun")  # choisi dans "Run workflow" sur GitHub
+    choix = {col: os.environ.get(var, "") for col, var in TEST_VARIABLES.items()}  # menus de "Run workflow"
+    test = any(c not in ("", "état réel") for c in choix.values())
     if test:
-        etats, ancien = forcer_test(etats, ancien, test_col, os.environ.get("TEST_ETAT", ""))
+        etats, ancien = forcer_test(etats, ancien, choix)
     nouveau, changes, items = bilan(ancien, etats)
     print(etats)
+    if test and not changes:
+        print("Test : aucun col sur « vient de fermer » ou « vient d'ouvrir », donc pas de notification.")
     if changes:  # notification seulement si un col a changé d'état
         # Raison de fermeture : cherchée seulement pour un col Inforoute 74 fermé ("Col des MONTETS" -> "Montets").
         items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
@@ -518,11 +532,22 @@ if __name__ == "__main__":
         assert jour_actif(j, "lundi", "21:59") and not jour_actif(j, "lundi", "22:00")
         assert not jour_actif(j, "samedi", "07:59") and jour_actif(j, "samedi", "08:00") and not jour_actif(j, "samedi", "20:15")
         assert jour_actif(j, "dimanche", "07:29") and not jour_actif(j, "dimanche", "09:00")
-        e, a = forcer_test({"La Forclaz": ("Ouvert", None), "Col des Montets": ("Ouvert", "x")},
-                           {"La Forclaz": "Ouvert", "Col des Montets": "Ouvert"}, "Col des Montets", "Fermé")
+        reel = {"La Forclaz": ("Ouvert", None), "Col des Montets": ("Ouvert", "x")}
+        vu = {"La Forclaz": "Fermé", "Col des Montets": "Ouvert"}  # vrai changement de la Forclaz en cours
+        e, a = forcer_test(reel, vu, {"La Forclaz": "état réel", "Col des Montets": "vient de fermer"})
         assert bilan(a, e)[1] == ["⛔ Col des Montets vient de fermer"] and e["Col des Montets"] == ("Fermé", "x")
-        e, a = forcer_test({"La Forclaz": ("Fermé", None)}, {"La Forclaz": "Fermé"}, "La Forclaz", "Ouvert")
-        assert bilan(a, e)[1] == ["✅ Col de la Forclaz vient de rouvrir"]
+        e, a = forcer_test(reel, vu, {"La Forclaz": "déjà fermé", "Col des Montets": "vient d'ouvrir"})
+        n, c, i2 = bilan(a, e)
+        assert c == ["✅ Col des Montets vient de rouvrir"] and i2[0][1:3] == ("Fermé", "")
+        e, a = forcer_test(reel, vu, {"La Forclaz": "vient d'ouvrir", "Col des Montets": "vient de fermer"})
+        assert bilan(a, e)[1] == ["✅ Col de la Forclaz vient de rouvrir", "⛔ Col des Montets vient de fermer"]
+        e, a = forcer_test(reel, vu, {"La Forclaz": "déjà ouvert", "Col des Montets": ""})
+        assert bilan(a, e)[1] == []  # rien ne « vient de » changer : pas de notification
+        try:
+            forcer_test(reel, vu, {"La Forclaz": "bidon"})
+            assert False
+        except SystemExit:
+            pass
         n = "nuit: 22:00 - 07:00"
         assert est_la_nuit(n, "23:15") and est_la_nuit(n, "02:00") and est_la_nuit(n, "22:00")
         assert not est_la_nuit(n, "07:00") and not est_la_nuit(n, "12:00") and not est_la_nuit("", "23:00")
