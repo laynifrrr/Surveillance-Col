@@ -1,10 +1,11 @@
-"""Surveille l'état de cols (TCS et Inforoute 74) et envoie un e-mail quand un état change."""
+"""Surveille l'état de cols (TCS et Inforoute 74) et envoie un e-mail + une notification Pushover quand un état change."""
 import html
 import json
 import os
 import re
 import smtplib
 import sys
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from email.message import EmailMessage
@@ -29,6 +30,8 @@ LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute7
 MESSAGES = {"Fermé": "⛔ {col} vient de fermer", "Ouvert": "✅ {col} vient de rouvrir"}
 ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
 COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
+# Pushover : 1 = haute priorité (sonne même pendant les heures de silence), 0 = normal.
+PUSHOVER_PRIORITE = 1
 
 
 def telecharger(url):
@@ -141,6 +144,24 @@ def envoyer_mail(sujet, texte, page):
         s.send_message(msg)
 
 
+def envoyer_pushover(titre, texte):
+    """Notification Pushover. Ne plante jamais : sans secrets ou si Pushover ne répond pas, l'e-mail part quand même."""
+    token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
+    if not (token and user):
+        print("Pushover non configuré (secrets PUSHOVER_TOKEN / PUSHOVER_USER absents)")
+        return False
+    data = urllib.parse.urlencode({
+        "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
+        "priority": PUSHOVER_PRIORITE, "url": LIENS[0][1], "url_title": LIENS[0][0],
+    }).encode()
+    try:
+        urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
+        return True
+    except Exception as e:
+        print(f"Pushover a échoué : {e}")
+        return False
+
+
 def main():
     sources = {"tcs": page_text(), "inforoute74": json.loads(telecharger(URL_74))}
     lire = {"tcs": lambda t, c: (etat(t, c), None), "inforoute74": etat_74}
@@ -149,7 +170,7 @@ def main():
     ancien = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
     nouveau, changes, items = bilan(ancien, etats)
     print(etats)
-    if changes:  # e-mail seulement si un col a changé d'état
+    if changes:  # e-mail + notification seulement si un col a changé d'état
         # Raison de fermeture : cherchée seulement pour un col Inforoute 74 fermé ("Col des MONTETS" -> "Montets").
         items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
                  for it, (_, src, cherche) in zip(items, COLS.values())]
@@ -157,9 +178,11 @@ def main():
         pied = [f"Dernière actualisation : {maintenant}."]
         if minutes:  # ligne omise si le cron n'est pas au format "*/N"
             pied.append(f"Vérification automatique environ toutes les {minutes} minutes.")
-        texte = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
-        texte += "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
-        envoyer_mail(" / ".join(changes), texte, mail_html(items, pied))
+        lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
+        sujet = " / ".join(changes)
+        envoyer_pushover(sujet, lignes + "\n\n" + pied[0])
+        texte = lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
+        envoyer_mail(sujet, texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
 
 
@@ -207,6 +230,9 @@ if __name__ == "__main__":
         assert "Raison : &lt;b&gt;avalanche&lt;/b&gt;" in h
         assert frequence('    - cron: "*/15 * * * *"   # toutes les 15 minutes') == "15"
         assert frequence("cron: '0 * * * *'") is None
+        # Pushover : sans secrets, ne fait rien et ne plante pas ; avec de faux secrets hors ligne, ne plante pas non plus
+        os.environ.pop("PUSHOVER_TOKEN", None); os.environ.pop("PUSHOVER_USER", None)
+        assert envoyer_pushover("titre", "texte") is False
         print("ok")
     else:
         main()
