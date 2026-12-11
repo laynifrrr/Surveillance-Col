@@ -215,12 +215,24 @@ def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE):
         return f"Pushover n'a pas pu être joint : {e}"
 
 
+def forcer_test(etats, ancien, col, e):
+    """Mode test : force `col` à l'état `e` et fait croire qu'il était dans l'état inverse, pour déclencher l'alerte."""
+    if col not in COLS or e not in ICONES:
+        sys.exit(f"Test impossible : col « {col} » ou état « {e} » inconnu")
+    etats = {**etats, col: (e, etats[col][1])}
+    return etats, {**ancien, col: "Ouvert" if e == "Fermé" else "Fermé"}
+
+
 def main():
     sources = {"tcs": page_text(), "inforoute74": json.loads(telecharger(URL_74))}
     lire = {"tcs": lambda t, c: (etat(t, c), None), "inforoute74": etat_74}
     etats = {cle: lire[src](sources[src], cherche) for cle, (_, src, cherche) in COLS.items()}
     maintenant = datetime.now(ZoneInfo("Europe/Paris")).strftime("%d/%m/%Y à %Hh%M")
     ancien = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
+    test_col = os.environ.get("TEST_COL", "")
+    test = test_col not in ("", "aucun")  # choisi dans "Run workflow" sur GitHub
+    if test:
+        etats, ancien = forcer_test(etats, ancien, test_col, os.environ.get("TEST_ETAT", ""))
     nouveau, changes, items = bilan(ancien, etats)
     print(etats)
     if changes:  # notification seulement si un col a changé d'état
@@ -232,7 +244,7 @@ def main():
         if minutes:  # ligne omise si le cron n'est pas au format "*/N"
             pied.append(f"Vérification automatique environ toutes les {minutes} minutes.")
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
-        sujet = " / ".join(changes)
+        sujet = ("🧪 TEST – " if test else "") + " / ".join(changes)
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
         ici = datetime.now(ZoneInfo("Europe/Paris"))
         jour = JOURS[ici.weekday()]
@@ -253,7 +265,8 @@ def main():
             alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
             texte = alerte + "\n\n" + lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
             envoyer_mail(sujet, texte, mail_html(items, pied, alerte))
-    json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
+    if not test:  # un test ne touche jamais etat.json : le vrai suivi continue normalement
+        json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
 
 
 if __name__ == "__main__":
@@ -323,6 +336,11 @@ if __name__ == "__main__":
         assert jour_actif(j, "lundi", "21:59") and not jour_actif(j, "lundi", "22:00")
         assert not jour_actif(j, "samedi", "07:59") and jour_actif(j, "samedi", "08:00") and not jour_actif(j, "samedi", "20:15")
         assert jour_actif(j, "dimanche", "07:29") and not jour_actif(j, "dimanche", "09:00")
+        e, a = forcer_test({"La Forclaz": ("Ouvert", None), "Col des Montets": ("Ouvert", "x")},
+                           {"La Forclaz": "Ouvert", "Col des Montets": "Ouvert"}, "Col des Montets", "Fermé")
+        assert bilan(a, e)[1] == ["⛔ Col des Montets vient de fermer"] and e["Col des Montets"] == ("Fermé", "x")
+        e, a = forcer_test({"La Forclaz": ("Fermé", None)}, {"La Forclaz": "Fermé"}, "La Forclaz", "Ouvert")
+        assert bilan(a, e)[1] == ["✅ Col de la Forclaz vient de rouvrir"]
         n = "nuit: 22:00 - 07:00"
         assert est_la_nuit(n, "23:15") and est_la_nuit(n, "02:00") and est_la_nuit(n, "22:00")
         assert not est_la_nuit(n, "07:00") and not est_la_nuit(n, "12:00") and not est_la_nuit("", "23:00")

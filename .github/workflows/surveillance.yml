@@ -4,6 +4,17 @@ on:
   schedule:
     - cron: "*/15 * * * *"   # toutes les 15 minutes
   workflow_dispatch:          # bouton "Run workflow" pour tester à la main
+    inputs:                   # test : force un col à fermé/ouvert le temps d'un passage, sans toucher etat.json
+      test_col:
+        description: "Test : col à forcer (aucun = vrai passage)"
+        type: choice
+        options: [aucun, La Forclaz, Col des Montets]
+        default: aucun
+      test_etat:
+        description: "Test : état forcé"
+        type: choice
+        options: [Fermé, Ouvert]
+        default: Fermé
 
 permissions:
   contents: write             # pour enregistrer etat.json dans le dépôt
@@ -27,6 +38,8 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
           PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
           PUSHOVER_USER: ${{ secrets.PUSHOVER_USER }}
+          TEST_COL: ${{ inputs.test_col }}
+          TEST_ETAT: ${{ inputs.test_etat }}
       - name: Enregistrer l'état
         run: |
           git config user.name "bot"
