@@ -152,7 +152,7 @@ def envoyer_pushover(titre, texte):
         return False
     data = urllib.parse.urlencode({
         "token": token, "user": user, "title": titre[:250], "message": texte[:1024],
-        "priority": PUSHOVER_PRIORITE, "url": LIENS[0][1], "url_title": LIENS[0][0],
+        "priority": PUSHOVER_PRIORITE,
     }).encode()
     try:
         urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=30)
@@ -180,7 +180,8 @@ def main():
             pied.append(f"Vérification automatique environ toutes les {minutes} minutes.")
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         sujet = " / ".join(changes)
-        envoyer_pushover(sujet, lignes + "\n\n" + pied[0])
+        # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
+        envoyer_pushover(sujet, lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS))
         texte = lignes + "\n\n" + "\n".join(pied + [f"{nom} : {url}" for nom, url in LIENS])
         envoyer_mail(sujet, texte, mail_html(items, pied))
     json.dump(nouveau, open(STATE_FILE, "w"), ensure_ascii=False)
