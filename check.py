@@ -364,8 +364,9 @@ def formulaire(champs, image=None):
     return corps + f"--{limite}--\r\n".encode(), f"multipart/form-data; boundary={limite}"
 
 
-def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE, image=None, lien=None):
+def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE, image=None, lien=None, en_html=False):
     """Notification Pushover, avec éventuellement une image jointe et un bouton lien (url, texte du bouton).
+    en_html : le texte contient des liens <a href="…">nom</a> (seul le nom s'affiche).
     Ne plante jamais. Retourne None si elle est partie, sinon la raison de l'échec (texte)."""
     token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
     if not (token and user):
@@ -375,6 +376,7 @@ def envoyer_pushover(titre, texte, priorite=PUSHOVER_PRIORITE, image=None, lien=
         "priority": priorite,
         **({"retry": PUSHOVER_REPETE, "expire": PUSHOVER_DUREE, "sound": "persistent"} if priorite == 2 else {}),
         **({"url": lien[0], "url_title": lien[1]} if lien else {}),
+        **({"html": 1} if en_html else {}),
     }, image)
     try:
         req = urllib.request.Request("https://api.pushover.net/1/messages.json", corps, {"Content-Type": type_})
@@ -454,11 +456,12 @@ def main():
         image = image_cols(items, ici)
         if image:  # titre court + image ; le détail est dans l'image
             titre = ("🧪 TEST – " if test else "") + " · ".join(f"{it[0].split()[-1]} {it[1].lower()}" for it in items)
-            texte = liens  # Pushover affiche toujours le texte au-dessus de l'image, puis le bouton
+            # Pushover affiche toujours le texte au-dessus de l'image, puis le bouton. Liens HTML : seul le nom s'affiche.
+            texte = "\n".join(f'<a href="{html.escape(url)}">{html.escape(nom)}</a>' for nom, url in LIENS if (nom, url) != METEO)
         else:  # sans image : l'ancien texte complet, liens compris
             titre = sujet
             texte = lignes + "\n\n" + pied[0] + "\n" + liens
-        erreur = envoyer_pushover(titre, texte, priorite, image, (METEO[1], METEO[0]))
+        erreur = envoyer_pushover(titre, texte, priorite, image, (METEO[1], METEO[0]), en_html=bool(image))
         if erreur:  # e-mail de secours seulement si Pushover a échoué
             print(erreur)
             alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
@@ -571,6 +574,9 @@ if __name__ == "__main__":
         urllib.request.urlopen = lambda req, **k: envoye.append(req)
         assert envoyer_pushover("t", "x", 1, png, ("https://exemple.fr", "Météo col")) is None
         corps = envoye[0].data
+        assert b'name="html"' not in corps
+        envoyer_pushover("t", '<a href="https://exemple.fr">Exemple</a>', 1, png, None, en_html=True)
+        assert b'name="html"' in envoye[-1].data
         assert b'name="url_title"' in corps and b'filename="cols.png"' in corps and png in corps
         assert envoye[0].get_header("Content-type").startswith("multipart/form-data; boundary=")
         urllib.request.urlopen = vrai_urlopen
