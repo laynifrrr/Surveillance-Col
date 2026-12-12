@@ -11,7 +11,7 @@
 #   Un col qui ferme la nuit après l'heure de l'alarme : alarme d'urgence tout de suite.
 #   Supprime la ligne "alarme:" pour revenir à l'alarme tout de suite ; supprime "nuit:" pour ne jamais avoir d'alarme.
 # L'e-mail ne part que si Pushover échoue ; etat.json est toujours mis à jour.
-nuit: 20:00 - 09:00
+nuit: 22:00 - 09:00
 alarme: 07:00
 lundi: on, 20:00 off
 mardi: off, 14:00 on
