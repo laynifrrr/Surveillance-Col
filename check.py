@@ -29,8 +29,9 @@ JOURS_FILE = "jours.txt"
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 WORKFLOW = ".github/workflows/surveillance.yml"
 # Liens en bas de l'e-mail : (texte affiché, adresse). Ajoute ou modifie librement.
-LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute74.fr/"),
-         ("Météo col", "https://www.meteoblue.com/fr/meteo/semaine/montets%2C-col-des_france_2992639")]
+# Bouton de la notification Pushover (texte, adresse) : il n'est pas répété dans le texte de la notification.
+METEO = ("Météo col", "https://www.meteoblue.com/fr/meteo/semaine/montets%2C-col-des_france_2992639")
+LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute74.fr/"), METEO]
 # Objet des e-mails : modifie librement les phrases, mais garde {col} (remplacé par le nom du col).
 MESSAGES = {"Fermé": "⛔ {col} vient de fermer", "Ouvert": "✅ {col} vient de rouvrir"}
 ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
@@ -44,8 +45,6 @@ PUSHOVER_PRIORITE_OFF = -1
 PUSHOVER_PRIORITE_NUIT = 2
 PUSHOVER_REPETE = 30
 PUSHOVER_DUREE = 10800
-# Bouton de la notification Pushover : la page du premier col qui vient de changer.
-PAGES = {"tcs": URL, "inforoute74": "https://www.inforoute74.fr/"}
 
 # Image jointe à la notification (maquettes B3/B4) : un petit paysage par col.
 # Col qui n'a pas changé = pastille FERMÉ/OUVERT ; col qui vient de changer = bandeau + barrière qui bouge.
@@ -436,7 +435,7 @@ def main():
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         sujet = ("🧪 TEST – " if test else "") + " / ".join(changes)
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
-        liens = "\n".join(f"{nom} : {url}" for nom, url in LIENS)
+        liens = "\n".join(f"{nom} : {url}" for nom, url in LIENS if (nom, url) != METEO)
         ici = datetime.now(ZoneInfo("Europe/Paris"))
         jour = JOURS[ici.weekday()]
         contenu = open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else ""
@@ -453,14 +452,13 @@ def main():
         else:
             priorite = PUSHOVER_PRIORITE
         image = image_cols(items, ici)
-        src_change = next(src for it, (_, src, _c) in zip(items, COLS.values()) if it[2])
         if image:  # titre court + image ; le détail est dans l'image
             titre = ("🧪 TEST – " if test else "") + " · ".join(f"{it[0].split()[-1]} {it[1].lower()}" for it in items)
             texte = f"Changement détecté à {ici:%Hh%M}. Détail ci-dessous.\n\n" + liens
         else:  # sans image : l'ancien texte complet, liens compris
             titre = sujet
             texte = lignes + "\n\n" + pied[0] + "\n" + liens
-        erreur = envoyer_pushover(titre, texte, priorite, image, (PAGES[src_change], "Voir l'état en direct"))
+        erreur = envoyer_pushover(titre, texte, priorite, image, (METEO[1], METEO[0]))
         if erreur:  # e-mail de secours seulement si Pushover a échoué
             print(erreur)
             alerte = f"⚠️ Cet e-mail est envoyé parce que la notification Pushover a échoué. Raison : {erreur}"
@@ -571,7 +569,7 @@ if __name__ == "__main__":
         os.environ["PUSHOVER_TOKEN"] = os.environ["PUSHOVER_USER"] = "faux"
         envoye = []
         urllib.request.urlopen = lambda req, **k: envoye.append(req)
-        assert envoyer_pushover("t", "x", 1, png, ("https://exemple.fr", "Voir l'état en direct")) is None
+        assert envoyer_pushover("t", "x", 1, png, ("https://exemple.fr", "Météo col")) is None
         corps = envoye[0].data
         assert b'name="url_title"' in corps and b'filename="cols.png"' in corps and png in corps
         assert envoye[0].get_header("Content-type").startswith("multipart/form-data; boundary=")
