@@ -29,7 +29,8 @@ JOURS_FILE = "jours.txt"
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 WORKFLOW = ".github/workflows/surveillance.yml"
 # Liens en bas de l'e-mail : (texte affiché, adresse). Ajoute ou modifie librement.
-LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute74.fr/")]
+LIENS = [("Page des cols Suisse", URL), ("Inforoute 74", "https://www.inforoute74.fr/"),
+         ("Météo col", "https://www.meteoblue.com/fr/meteo/semaine/montets%2C-col-des_france_2992639")]
 # Objet des e-mails : modifie librement les phrases, mais garde {col} (remplacé par le nom du col).
 MESSAGES = {"Fermé": "⛔ {col} vient de fermer", "Ouvert": "✅ {col} vient de rouvrir"}
 ICONES = {"Fermé": "⛔", "Ouvert": "✅"}
@@ -435,6 +436,7 @@ def main():
         lignes = "\n".join(" – ".join([f"{it[0]} : {it[1].upper()}"] + sous_titre(*it[1:])) for it in items)
         sujet = ("🧪 TEST – " if test else "") + " / ".join(changes)
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
+        liens = "\n".join(f"{nom} : {url}" for nom, url in LIENS)
         ici = datetime.now(ZoneInfo("Europe/Paris"))
         jour = JOURS[ici.weekday()]
         contenu = open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else ""
@@ -454,10 +456,10 @@ def main():
         src_change = next(src for it, (_, src, _c) in zip(items, COLS.values()) if it[2])
         if image:  # titre court + image ; le détail est dans l'image
             titre = ("🧪 TEST – " if test else "") + " · ".join(f"{it[0].split()[-1]} {it[1].lower()}" for it in items)
-            texte = f"Changement détecté à {ici:%Hh%M}. Détail ci-dessous."
+            texte = f"Changement détecté à {ici:%Hh%M}. Détail ci-dessous.\n\n" + liens
         else:  # sans image : l'ancien texte complet, liens compris
             titre = sujet
-            texte = lignes + "\n\n" + pied[0] + "\n" + "\n".join(f"{nom} : {url}" for nom, url in LIENS)
+            texte = lignes + "\n\n" + pied[0] + "\n" + liens
         erreur = envoyer_pushover(titre, texte, priorite, image, (PAGES[src_change], "Voir l'état en direct"))
         if erreur:  # e-mail de secours seulement si Pushover a échoué
             print(erreur)
