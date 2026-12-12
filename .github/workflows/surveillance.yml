@@ -47,4 +47,5 @@ jobs:
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
           git add etat.json
-          git diff --cached --quiet || (git commit -m "Mise à jour état" && git push)
+          # pull --rebase : un passage qui a attendu l'alarme peut trouver le dépôt modifié entre-temps
+          git diff --cached --quiet || (git commit -m "Mise à jour état" && git pull --rebase -q && git push)
