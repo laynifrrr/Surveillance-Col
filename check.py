@@ -47,8 +47,10 @@ PUSHOVER_PRIORITE_NUIT = 2
 PUSHOVER_REPETE = 30
 PUSHOVER_DUREE = 10800
 # Alarme à heure fixe (ligne "alarme:" de jours.txt) : le passage qui tombe dans cette durée (secondes) avant l'heure
-# attend sur place pour sonner pile à l'heure. Les passages ont lieu toutes les 15 min, donc 1 h laisse de la marge.
-ATTENTE_MAX = 3600
+# attend sur place pour sonner pile à l'heure, en revérifiant les cols toutes les VERIF secondes.
+# 5 h : un seul passage GitHub dans les 5 h avant l'alarme suffit (GitHub coupe un passage au bout de 6 h).
+ATTENTE_MAX = 18000
+VERIF = 900
 
 # Image jointe à la notification (maquettes B3/B4) : un petit paysage par col.
 # Col qui n'a pas changé = pastille FERMÉ/OUVERT ; col qui vient de changer = bandeau + barrière qui bouge.
@@ -654,8 +656,11 @@ if __name__ == "__main__":
         print("ok")
     else:
         prochaine = main()
-        attente = (prochaine - datetime.now(ZoneInfo("Europe/Paris"))).total_seconds() if prochaine else 0
-        if 0 < attente <= ATTENTE_MAX:  # alarme bientôt : ce passage attend pour sonner pile à l'heure
-            print(f"Alarme prévue à {prochaine:%H:%M:%S} : attente de {attente:.0f} s")
-            time.sleep(attente)
-            main()
+        # Alarme en attente : ce passage reste là jusqu'à l'heure pile, et surveille les cols en attendant.
+        while prochaine and 0 < (reste := (prochaine - datetime.now(ZoneInfo("Europe/Paris"))).total_seconds()) <= ATTENTE_MAX:
+            print(f"Alarme prévue à {prochaine:%H:%M:%S} : attente ({reste:.0f} s restantes)")
+            time.sleep(min(reste, VERIF))
+            try:
+                prochaine = main()  # None si le col a rouvert ou si l'alarme vient de sonner
+            except Exception as e:  # un site en panne ne doit pas faire perdre l'alarme : on réessaie au tour suivant
+                print(f"Vérification impossible pendant l'attente : {e}")
