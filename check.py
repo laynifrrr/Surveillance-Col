@@ -454,7 +454,7 @@ def main():
         image = image_cols(items, ici)
         if image:  # titre court + image ; le détail est dans l'image
             titre = ("🧪 TEST – " if test else "") + " · ".join(f"{it[0].split()[-1]} {it[1].lower()}" for it in items)
-            texte = f"Changement détecté à {ici:%Hh%M}. Détail ci-dessous.\n\n" + liens
+            texte = liens  # Pushover affiche toujours le texte au-dessus de l'image, puis le bouton
         else:  # sans image : l'ancien texte complet, liens compris
             titre = sujet
             texte = lignes + "\n\n" + pied[0] + "\n" + liens
