@@ -12,7 +12,7 @@
 #   Supprime la ligne "alarme:" pour revenir à l'alarme tout de suite ; supprime "nuit:" pour ne jamais avoir d'alarme.
 # L'e-mail ne part que si Pushover échoue ; etat.json est toujours mis à jour.
 nuit: 22:00 - 09:00
-alarme: 07:00
+alarme: 04:30
 lundi: on, 20:00 off
 mardi: off, 14:00 on
 mercredi: on
