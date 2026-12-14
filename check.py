@@ -41,12 +41,12 @@ COULEURS = {"Fermé": "#c62828", "Ouvert": "#2e7d32"}
 PUSHOVER_PRIORITE = 1
 # Jours sur "off" dans jours.txt : -1 = notification affichée, sans son ni vibration.
 PUSHOVER_PRIORITE_OFF = -1
-# La nuit (ligne "nuit:" de jours.txt), si le jour est sur "on" : 2 = urgence, sonne comme un réveil
+# La nuit (ligne "nuit:" de jours.txt), si le jour a une alarme ("alarme 07:00" dans sa ligne) : 2 = urgence, sonne comme un réveil
 # toutes les PUSHOVER_REPETE secondes (30 minimum) jusqu'à "J'ai vu", pendant PUSHOVER_DUREE secondes au plus (3 h max).
 PUSHOVER_PRIORITE_NUIT = 2
 PUSHOVER_REPETE = 30
 PUSHOVER_DUREE = 10800
-# Alarme à heure fixe (ligne "alarme:" de jours.txt) : le passage qui tombe dans cette durée (secondes) avant l'heure
+# Alarme à heure fixe ("alarme 07:00" dans la ligne du jour de jours.txt) : le passage qui tombe dans cette durée (secondes) avant l'heure
 # attend sur place pour sonner pile à l'heure, en revérifiant les cols toutes les VERIF secondes.
 # 5 h : un seul passage GitHub dans les 5 h avant l'alarme suffit (GitHub coupe un passage au bout de 6 h).
 ATTENTE_MAX = 18000
@@ -223,19 +223,27 @@ def est_la_nuit(contenu, heure):
 
 
 def heure_alarme(contenu, ici):
-    """Ligne "alarme: 07:02" de jours.txt (aussi "7h02"). Si c'est la nuit et que cette heure arrive avant la fin de la nuit,
-    retourne la date et l'heure de l'alarme. Sinon None : la fermeture sonne tout de suite (aussi si la ligne est absente)."""
+    """La nuit, lit "alarme 07:02" (aussi "alarme 7h02") dans la ligne du jour où cette nuit se termine,
+    ex. "lundi: on, 20:00 off, alarme 07:00" = alarme du lundi matin (nuit de dimanche à lundi).
+    Retourne (date et heure de l'alarme si elle est encore à venir cette nuit, sinon None ; True si ce jour a une alarme).
+    Jour sans alarme, ou pas la nuit : (None, False), la nuit reste silencieuse."""
     lignes = {}
     for ligne in contenu.splitlines():
         nom, _, valeur = ligne.partition(":")
-        lignes[nom.strip().lower()] = re.findall(r"(\d{1,2})\s*[h:]\s*(\d{2})?", valeur)
-    alarme, nuit = lignes.get("alarme"), lignes.get("nuit")
-    if len(alarme or []) != 1 or len(nuit or []) != 2 or not est_la_nuit(contenu, ici.strftime("%H:%M")):
-        return None
+        lignes[nom.strip().lower()] = valeur
+    nuit = re.findall(r"(\d{1,2})\s*[h:]\s*(\d{2})?", lignes.get("nuit", ""))
+    if len(nuit) != 2 or not est_la_nuit(contenu, ici.strftime("%H:%M")):
+        return None, False
     dans = lambda h, m: (int(h) * 60 + int(m or 0) - ici.hour * 60 - ici.minute) % 1440  # minutes d'ici là
-    if dans(*alarme[0]) >= dans(*nuit[1]):  # l'heure de l'alarme est déjà passée cette nuit
-        return None
-    return (ici + timedelta(minutes=dans(*alarme[0]))).replace(second=0, microsecond=0)
+    fin = dans(*nuit[1])
+    jour = JOURS[(ici + timedelta(minutes=fin)).weekday()]
+    alarme = [a for m in lignes.get(jour, "").split(",")
+              for a in re.findall(r"^alarme\s*:?\s*(\d{1,2})\s*[h:]\s*(\d{2})?$", m.strip().lower())]
+    if not alarme:
+        return None, False
+    if dans(*alarme[0]) >= fin:  # l'heure de l'alarme est déjà passée cette nuit
+        return None, True
+    return (ici + timedelta(minutes=dans(*alarme[0]))).replace(second=0, microsecond=0), True
 
 
 def suivre_alarme(alarme, items, heure_a, ici):
@@ -469,12 +477,9 @@ def main():
     jour = JOURS[ici.weekday()]
     contenu = open(JOURS_FILE).read() if os.path.exists(JOURS_FILE) else ""
     heure = ici.strftime("%H:%M")
-    heure_a = heure_alarme(contenu, ici)
+    heure_a, avec_alarme = heure_alarme(contenu, ici)
     # Un test ne touche pas à l'alarme en attente (etat.json n'est pas modifié).
     alarme, sonne = suivre_alarme(None if test else ancien.get("alarme"), items, heure_a, ici)
-    if sonne and not jour_actif(contenu, jour, heure):  # le "off" l'emporte : l'alarme tombe à l'eau
-        print(f"Alarme de {heure} annulée : {jour} sur off (jours.txt)")
-        sonne = []
     if changes or sonne:  # notification seulement si un col a changé d'état, ou à l'heure de l'alarme
         # Raison de fermeture : cherchée seulement pour un col Inforoute 74 fermé ("Col des MONTETS" -> "Montets").
         items = [it + (raison_74(cherche.split()[-1]) if src == "inforoute74" and it[1] == "Fermé" else None,)
@@ -487,19 +492,20 @@ def main():
         sujet = ("🧪 TEST – " if test else "") + (" / ".join(changes) or f"⏰ {', '.join(sonne)} : toujours fermé")
         # Pushover n'a qu'un seul champ lien : tous les liens vont dans le texte (cliquables dans l'appli).
         liens = "\n".join(f"{nom} : {url}" for nom, url in LIENS if (nom, url) != METEO)
-        if not jour_actif(contenu, jour, heure):  # le "off" l'emporte toujours, même la nuit
-            priorite = PUSHOVER_PRIORITE_OFF
-            print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
-        elif sonne:
+        # La nuit, c'est l'alarme écrite dans la ligne du jour qui décide (on/off ne compte que le jour).
+        if sonne:
             priorite = PUSHOVER_PRIORITE_NUIT
             print(f"Heure de l'alarme et toujours fermé ({', '.join(sonne)}) : alarme Pushover d'urgence")
-        elif est_la_nuit(contenu, heure) and any(it[2] and it[1] == "Fermé" for it in items) and not heure_a:
+        elif est_la_nuit(contenu, heure) and any(it[2] and it[1] == "Fermé" for it in items) and avec_alarme and not heure_a:
             priorite = PUSHOVER_PRIORITE_NUIT
             print("Nuit (jours.txt), un col vient de fermer après l'heure de l'alarme : alarme Pushover d'urgence")
-        elif est_la_nuit(contenu, heure):  # fermeture avant l'heure de l'alarme, ou réouverture : sans bruit
+        elif est_la_nuit(contenu, heure):  # avant l'heure de l'alarme, réouverture, ou jour sans alarme : sans bruit
             priorite = PUSHOVER_PRIORITE_OFF
             print("Nuit (jours.txt) : notification Pushover silencieuse"
                   + (f", alarme prévue à {heure_a:%H:%M} si toujours fermé" if heure_a and alarme else ""))
+        elif not jour_actif(contenu, jour, heure):
+            priorite = PUSHOVER_PRIORITE_OFF
+            print(f"{jour} sur off (jours.txt) : notification Pushover silencieuse")
         else:
             priorite = PUSHOVER_PRIORITE
         image = image_cols(items, ici)
@@ -635,13 +641,20 @@ if __name__ == "__main__":
         urllib.request.urlopen = vrai_urlopen
         os.environ.pop("PUSHOVER_TOKEN"); os.environ.pop("PUSHOVER_USER")
         # alarme à heure fixe
-        j = "nuit: 20:00 - 09:00\nalarme: 7h02\nlundi: on"
+        # 14/12/2026 = lundi
+        j = "nuit: 20:00 - 09:00\nlundi: on, 20:00 off, alarme 7h02\nmardi: off, 14:00 on, Alarme 06:30\nmercredi: on"
         paris = ZoneInfo("Europe/Paris")
-        assert heure_alarme(j, datetime(2026, 12, 14, 2, 30, 15, tzinfo=paris)) == datetime(2026, 12, 14, 7, 2, tzinfo=paris)
-        assert heure_alarme(j, datetime(2026, 12, 13, 21, 0, tzinfo=paris)) == datetime(2026, 12, 14, 7, 2, tzinfo=paris)
-        assert heure_alarme(j, datetime(2026, 12, 14, 7, 30, tzinfo=paris)) is None  # après l'heure : sonne tout de suite
-        assert heure_alarme(j, datetime(2026, 12, 14, 12, 0, tzinfo=paris)) is None  # journée
-        assert heure_alarme("nuit: 20:00 - 09:00", datetime(2026, 12, 14, 2, 0, tzinfo=paris)) is None  # pas de ligne
+        assert heure_alarme(j, datetime(2026, 12, 14, 2, 30, 15, tzinfo=paris)) == (datetime(2026, 12, 14, 7, 2, tzinfo=paris), True)
+        assert heure_alarme(j, datetime(2026, 12, 13, 21, 0, tzinfo=paris)) == (datetime(2026, 12, 14, 7, 2, tzinfo=paris), True)
+        assert heure_alarme(j, datetime(2026, 12, 14, 7, 30, tzinfo=paris)) == (None, True)  # après l'heure : sonne tout de suite
+        assert heure_alarme(j, datetime(2026, 12, 14, 12, 0, tzinfo=paris)) == (None, False)  # journée
+        # dimanche 23h -> alarme du lundi ; lundi 23h -> alarme du mardi (6h30) ; mardi 23h -> mercredi sans alarme
+        assert heure_alarme(j, datetime(2026, 12, 14, 23, 0, tzinfo=paris)) == (datetime(2026, 12, 15, 6, 30, tzinfo=paris), True)
+        assert heure_alarme(j, datetime(2026, 12, 15, 23, 0, tzinfo=paris)) == (None, False)
+        assert heure_alarme(j, datetime(2026, 12, 16, 3, 0, tzinfo=paris)) == (None, False)
+        assert heure_alarme("nuit: 20:00 - 09:00\nalarme: 07:00", datetime(2026, 12, 14, 2, 0, tzinfo=paris)) == (None, False)
+        assert jour_actif(j, "lundi", "12:00") and not jour_actif(j, "lundi", "21:00")  # "alarme" ne gêne pas on/off
+        assert not jour_actif(j, "mardi", "07:00") and jour_actif(j, "mardi", "15:00")
         heure_alarme(open(JOURS_FILE).read(), datetime(2026, 12, 14, 2, 0, tzinfo=paris))  # le vrai jours.txt se lit
         a7 = datetime(2026, 12, 14, 7, 2, tzinfo=paris)
         ferme = [("Col des Montets", "Fermé", "vient de fermer", None), ("Col de la Forclaz", "Ouvert", "", None)]

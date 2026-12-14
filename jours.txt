@@ -5,18 +5,20 @@
 #   Exemple : "samedi: off, 08:00 on, 20:00 off"  -> sonne seulement de 8h à 20h.
 # Un jour absent, ou ce fichier absent, compte comme on.
 # Nuit : entre ces deux heures, un col qui ferme donne une notification silencieuse tout de suite.
-# Alarme : si le col est toujours fermé à cette heure-là, Pushover envoie une alarme d'urgence, pile à l'heure,
-#   qui sonne en boucle jusqu'à ce que tu appuies sur "J'ai vu" (3 h max). S'il a rouvert entre-temps : pas d'alarme.
-#   Il faut que le jour soit sur on à l'heure de l'alarme ; sur off, rien ne sonne.
+#   La nuit, on/off ne compte pas : c'est l'alarme du jour qui décide.
+# Alarme : ajoute ", alarme HH:MM" à la ligne d'un jour. C'est l'alarme du matin de ce jour-là
+#   (ex. "lundi: on, 20:00 off, alarme 07:00" = nuit de dimanche à lundi, alarme lundi à 7h).
+#   Si un col a fermé dans la nuit et est toujours fermé à cette heure-là, Pushover envoie une alarme d'urgence,
+#   pile à l'heure, qui sonne en boucle jusqu'à ce que tu appuies sur "J'ai vu" (3 h max). S'il a rouvert : pas d'alarme.
 #   Un col qui ferme la nuit après l'heure de l'alarme : alarme d'urgence tout de suite.
-#   Supprime la ligne "alarme:" pour revenir à l'alarme tout de suite ; supprime "nuit:" pour ne jamais avoir d'alarme.
+#   Jour sans "alarme" : la nuit qui finit ce jour-là reste silencieuse, rien ne sonne.
+#   Supprime "nuit:" pour ne jamais avoir d'alarme.
 # L'e-mail ne part que si Pushover échoue ; etat.json est toujours mis à jour.
 nuit: 22:00 - 09:00
-alarme: 04:30
-lundi: on, 20:00 off
+lundi: on, 20:00 off, alarme 04:30
 mardi: off, 14:00 on
-mercredi: on
-jeudi: on
-vendredi: on, 20:00 off
+mercredi: on, alarme 04:30
+jeudi: on, alarme 04:30
+vendredi: on, 20:00 off, alarme 04:30
 samedi: off
 dimanche: off, 14:00 on
